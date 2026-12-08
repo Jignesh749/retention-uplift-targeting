@@ -1,0 +1,73 @@
+"""Uplift learners and evaluation (Qini / incremental profit) that only use
+observable data — the true effect is never seen by the models."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+FEATURES = ["tenure_months", "monthly_bill", "on_contract", "support_calls_90d", "data_overage_90d",
+            "competitor_offer_area", "app_logins_30d", "bundle", "age"]
+
+
+def _clf(seed=0):
+    return HistGradientBoostingClassifier(max_iter=250, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=80, random_state=seed)
+
+
+def churn_risk_model(train: pd.DataFrame):
+    """The conventional approach: predict who will churn (on the untreated group) and target the riskiest."""
+    c = train[train.treated == 0]
+    m = _clf().fit(c[FEATURES], c.churned)
+    return lambda X: m.predict_proba(X[FEATURES])[:, 1]
+
+
+def t_learner(train: pd.DataFrame):
+    m0 = _clf(1).fit(train.loc[train.treated == 0, FEATURES], train.loc[train.treated == 0, "churned"])
+    m1 = _clf(2).fit(train.loc[train.treated == 1, FEATURES], train.loc[train.treated == 1, "churned"])
+    return lambda X: m0.predict_proba(X[FEATURES])[:, 1] - m1.predict_proba(X[FEATURES])[:, 1]
+
+
+def x_learner(train: pd.DataFrame, propensity: float = 0.5):
+    """Künzel et al. (2019): impute individual effects with the opposite arm's model, then regress them."""
+    t, c = train[train.treated == 1], train[train.treated == 0]
+    m0 = _clf(1).fit(c[FEATURES], c.churned)
+    m1 = _clf(2).fit(t[FEATURES], t.churned)
+    d1 = m0.predict_proba(t[FEATURES])[:, 1] - t.churned          # uplift = churn reduction
+    d0 = c.churned - m1.predict_proba(c[FEATURES])[:, 1]
+    reg = lambda: HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=80)
+    tau1, tau0 = reg().fit(t[FEATURES], d1), reg().fit(c[FEATURES], d0)
+    return lambda X: propensity * tau0.predict(X[FEATURES]) + (1 - propensity) * tau1.predict(X[FEATURES])
+
+
+def qini(df: pd.DataFrame, score: np.ndarray, bins: int = 20) -> pd.DataFrame:
+    """Cumulative incremental customers retained when targeting the top-k by score,
+    estimated from the randomised test set (treated vs control churn rates)."""
+    d = df.assign(s=score).sort_values("s", ascending=False).reset_index(drop=True)
+    rows = []
+    n_t_all, n_c_all = d.treated.sum(), (1 - d.treated).sum()
+    for k in np.linspace(0, len(d), bins + 1).astype(int):
+        top = d.iloc[:k]
+        nt, nc = top.treated.sum(), (1 - top.treated).sum()
+        if nt == 0 or nc == 0:
+            rows.append({"frac": k / len(d), "incremental": 0.0})
+            continue
+        churn_t = top.loc[top.treated == 1, "churned"].sum() / nt
+        churn_c = top.loc[top.treated == 0, "churned"].sum() / nc
+        rows.append({"frac": k / len(d), "incremental": (churn_c - churn_t) * k})
+    return pd.DataFrame(rows)
+
+
+def auuc(curve: pd.DataFrame) -> float:
+    """Area between the Qini curve and random targeting (normalised by population)."""
+    rand = curve.incremental.iloc[-1] * curve.frac
+    return float(np.trapezoid(curve.incremental - rand, curve.frac))
+
+
+def campaign_profit(df: pd.DataFrame, score: np.ndarray, budget_frac: float, clv: float, offer_cost: float) -> dict:
+    """Evaluate a targeting rule with the *true* effects (available only in simulation)
+    so the comparison is exact rather than estimated."""
+    k = int(budget_frac * len(df))
+    top = df.assign(s=score).nlargest(k, "s")
+    saved = top.true_uplift.sum()
+    return {"contacted": k, "customers_saved": round(saved, 1), "sleeping_dogs_contacted": int((top.true_uplift < -0.01).sum()),
+            "net_profit": round(saved * clv - k * offer_cost, 0)}
