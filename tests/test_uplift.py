@@ -41,3 +41,28 @@ def test_x_learner_is_reproducible():
     df = generate(24_000)
     tr, te = df.iloc[:16_000], df.iloc[16_000:]
     np.testing.assert_array_equal(x_learner(tr)(te), x_learner(tr)(te))
+
+
+def test_estimated_profit_tracks_truth_and_is_paired():
+    from uplift.models import estimated_campaign_profit
+    df = generate(30_000)
+    tr, te = df.iloc[:18_000], df.iloc[18_000:].reset_index(drop=True)
+    scores = {"oracle": te.true_uplift.to_numpy(), "churn_risk": churn_risk_model(tr)(te)}
+    est = estimated_campaign_profit(te, scores, 0.2, 600, 40, n_boot=300, baseline="churn_risk")
+    for name, s in scores.items():
+        true = campaign_profit(te, s, 0.2, 600, 40)["net_profit"]
+        lo, hi = est[name]["ci95"]
+        assert lo < est[name]["est_net_profit"] < hi
+        assert lo < true < hi  # observed-data interval covers the simulated truth
+    # even a perfect ranking is not separable from churn-risk targeting with certainty
+    # on 12k test customers: the paired interval is wide but centred above zero
+    d = est["oracle"]["vs_churn_risk"]
+    assert d["diff"] > 0 and d["ci95"][0] < d["diff"] < d["ci95"][1] and d["share_of_resamples_better"] > 0.8
+
+
+def test_estimated_profit_math():
+    from uplift.models import estimated_campaign_profit
+    # top half: 2 control customers both churn, 2 treated customers none churn -> 2 saved
+    df = pd.DataFrame({"treated": [0, 0, 1, 1, 0, 1, 0, 1], "churned": [1, 1, 0, 0, 0, 0, 1, 1]})
+    r = estimated_campaign_profit(df, {"s": np.array([8, 7, 6, 5, 4, 3, 2, 1])}, 0.5, clv=100, offer_cost=10, n_boot=50)
+    assert r["s"]["est_net_profit"] == 4 * 1.0 * 100 - 4 * 10

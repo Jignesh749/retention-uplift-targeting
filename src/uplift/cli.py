@@ -11,7 +11,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .data import generate
-from .models import auuc, campaign_profit, churn_risk_model, qini, t_learner, x_learner
+from .models import (auuc, campaign_profit, churn_risk_model, estimated_campaign_profit, qini, t_learner,
+                     x_learner)
 
 
 def main(argv=None):
@@ -20,6 +21,7 @@ def main(argv=None):
     ap.add_argument("--budget", type=float, default=0.2, help="share of the base the campaign can contact")
     ap.add_argument("--clv", type=float, default=600.0, help="value of retaining a customer, CAD")
     ap.add_argument("--offer-cost", type=float, default=40.0, help="cost of the offer per contacted customer, CAD")
+    ap.add_argument("--n-boot", type=int, default=1000, help="bootstrap resamples for profit intervals")
     ap.add_argument("--out", default="reports")
     a = ap.parse_args(argv)
 
@@ -34,14 +36,20 @@ def main(argv=None):
     out.mkdir(exist_ok=True)
     report, plt_data = {}, {}
     oracle = campaign_profit(test, test.true_uplift.to_numpy(), a.budget, a.clv, a.offer_cost)
+    plt_data_scores = {}
     for name, f in scorers.items():
         s = f(test)
+        plt_data_scores[name] = s
         curve = qini(test, s)
         plt_data[name] = curve
         report[name] = {"auuc": round(auuc(curve), 1),
                         "corr_with_true_uplift": round(float(np.corrcoef(s, test.true_uplift)[0, 1]), 3),
                         **campaign_profit(test, s, a.budget, a.clv, a.offer_cost)}
     report["oracle (true effects)"] = oracle
+    # What an analyst would see on real data: profit estimated from observed outcomes only,
+    # with bootstrap intervals and paired differences against the status quo.
+    observed = estimated_campaign_profit(test, {n: plt_data_scores[n] for n in scorers}, a.budget, a.clv,
+                                         a.offer_cost, n_boot=a.n_boot, baseline="churn_risk")
     # Break-even rule: contact only where predicted saved-value exceeds the offer cost
     s_x = scorers["x_learner_uplift"](test)
     pick = s_x * a.clv > a.offer_cost
@@ -51,7 +59,8 @@ def main(argv=None):
     ate = test.loc[test.treated == 0, "churned"].mean() - test.loc[test.treated == 1, "churned"].mean()
     summary = {"test_customers": len(test), "average_effect_of_offer_pp": round(100 * ate, 2),
                "share_sleeping_dogs": round(float((test.true_uplift < -0.01).mean()), 3),
-               "budget_share": a.budget, "results": report}
+               "budget_share": a.budget, "results": report,
+               "estimated_from_observed_outcomes": observed}
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for name, c in plt_data.items():
