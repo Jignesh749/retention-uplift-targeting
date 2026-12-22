@@ -34,8 +34,11 @@ def x_learner(train: pd.DataFrame, propensity: float = 0.5):
     m1 = _clf(2).fit(t[FEATURES], t.churned)
     d1 = m0.predict_proba(t[FEATURES])[:, 1] - t.churned          # uplift = churn reduction
     d0 = c.churned - m1.predict_proba(c[FEATURES])[:, 1]
-    reg = lambda: HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=80)
-    tau1, tau0 = reg().fit(t[FEATURES], d1), reg().fit(c[FEATURES], d0)
+    # random_state matters: with >10k rows early stopping is on and draws a random
+    # validation split, so an unseeded regressor gives different targeting every run.
+    reg = lambda seed: HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_leaf_nodes=15,
+                                                     min_samples_leaf=80, random_state=seed)
+    tau1, tau0 = reg(3).fit(t[FEATURES], d1), reg(4).fit(c[FEATURES], d0)
     return lambda X: propensity * tau0.predict(X[FEATURES]) + (1 - propensity) * tau1.predict(X[FEATURES])
 
 

@@ -35,3 +35,9 @@ def test_campaign_profit_math():
     df = pd.DataFrame({"true_uplift": [0.5, 0.1, -0.2]})
     r = campaign_profit(df, np.array([3, 2, 1]), 2 / 3, clv=100, offer_cost=10)
     assert r["contacted"] == 2 and r["net_profit"] == 60 - 20
+
+
+def test_x_learner_is_reproducible():
+    df = generate(24_000)
+    tr, te = df.iloc[:16_000], df.iloc[16_000:]
+    np.testing.assert_array_equal(x_learner(tr)(te), x_learner(tr)(te))
