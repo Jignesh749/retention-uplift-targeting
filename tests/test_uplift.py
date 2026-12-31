@@ -66,3 +66,44 @@ def test_estimated_profit_math():
     df = pd.DataFrame({"treated": [0, 0, 1, 1, 0, 1, 0, 1], "churned": [1, 1, 0, 0, 0, 0, 1, 1]})
     r = estimated_campaign_profit(df, {"s": np.array([8, 7, 6, 5, 4, 3, 2, 1])}, 0.5, clv=100, offer_cost=10, n_boot=50)
     assert r["s"]["est_net_profit"] == 4 * 1.0 * 100 - 4 * 10
+
+
+def test_guardrailed_selection_respects_constraints_and_is_optimal():
+    import itertools
+    from uplift.models import guardrailed_selection, max_rate_gap
+    rng = np.random.default_rng(5)
+    s = rng.normal(0.05, 0.1, 12)
+    g = np.array([0] * 6 + [1] * 6)
+    s[g == 1] += 0.08  # group 1 looks better, so an unconstrained top-k over-serves it
+    k, clv, cost, gap = 6, 600, 40, 1 / 6 + 1e-9
+    m = guardrailed_selection(s, k, clv, cost, groups=g, max_rate_gap=gap, grid=600)
+    assert m.sum() <= k and (s[m] * clv > cost).all() and max_rate_gap(m, g) <= gap
+    best = 0.0
+    for r in range(k + 1):
+        for c in itertools.combinations(range(12), r):
+            c = list(c)
+            mm = np.zeros(12, bool)
+            mm[c] = True
+            if (s[c] * clv > cost).all() and max_rate_gap(mm, g) <= gap:
+                best = max(best, s[c].sum())
+    assert np.isclose(s[m].sum(), best)
+
+
+def test_unconstrained_guardrail_is_top_k_of_eligible():
+    from uplift.models import guardrailed_selection
+    s = np.array([0.2, -0.1, 0.05, 0.3, 0.06, 0.01])
+    m = guardrailed_selection(s, 2, clv=600, offer_cost=40)
+    assert m.tolist() == [True, False, False, True, False, False]
+    m = guardrailed_selection(s, 10, clv=600, offer_cost=40)  # only 4 clear break-even (> 0.0667)
+    assert m.tolist() == [True, False, False, True, False, False]
+
+
+def test_estimated_profit_accepts_masks():
+    from uplift.models import estimated_campaign_profit
+    df = generate(5_000)
+    s = df.true_uplift.to_numpy()
+    k = int(0.2 * len(df))
+    mask = np.zeros(len(df), bool)
+    mask[np.argsort(-s, kind="stable")[:k]] = True
+    r = estimated_campaign_profit(df, {"ranked": s}, 0.2, 600, 40, n_boot=50, selections={"mask": mask})
+    assert r["ranked"] == r["mask"]
