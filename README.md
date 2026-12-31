@@ -51,6 +51,25 @@ The table above scores each policy with the simulation's true effects, which no 
 
 Every interval covers the true profit, and the X-learner's gain over churn-risk targeting stays positive at the paired 95% level. But a single policy's interval is roughly ±$45k wide on 15.8k test customers, and the churn-risk interval includes losing money. The X-learner point estimate is also $25k optimistic. That is the honest message for a campaign readout: report the paired difference, not two point estimates. In a smaller pilot (12k test customers, see `tests/`), even a perfect ranking can't be separated from churn-risk targeting at 95%, so size the holdout before the campaign, not after.
 
+### Guardrailed targeting: budget, break-even and fair exposure in one allocation
+
+Ranking by uplift answers "who benefits most". A campaign also has rules: a budget, no offers that lose money, and often a requirement that no customer group is systematically left out. Recent work frames this as a two-stage problem: estimate individual effects, then solve a constrained allocation ([Sapru, *Guardrailed Uplift Targeting*, arXiv:2512.19805](https://arxiv.org/abs/2512.19805)). `guardrailed_selection()` does the second stage on the X-learner scores: it maximises total predicted uplift subject to the budget (20%), break-even (predicted uplift × $600 > $40) and, optionally, a cap on the gap between age bands' contact rates. The parity version is solved exactly for a grid of minimum group rates (`tests/` checks it against brute force).
+
+Why age: in the simulation, age has **no effect** on how customers respond to the offer (true uplift is 2.7–2.8 points in every band). The plain top-20% ranking still contacts 22.8% of customers 65+ and only 16.2% of 18–29s, because the model fits noise along a feature it is allowed to see. An exposure gap like that is what a fair-treatment review asks about.
+
+| Policy (same X-learner scores) | Contacted | Contact rate 18–29 / 30–64 / 65+ | Max gap | Sleeping dogs | True profit | Est. profit vs top-k (paired 95% CI) |
+|---|---|---|---|---|---|---|
+| Top 20% | 3,155 | 16.2% / 19.7% / 22.8% | 6.7 pp | 33 | $77,515 | – |
+| + break-even | 2,705 | 13.9% / 16.8% / 19.7% | 5.8 pp | 26 | $78,650 | –$919 (–$17,466 to +$16,122) |
+| + age-band gap ≤ 2 pp | 2,430 | 13.9% / 15.7% / 15.7% | **1.9 pp** | 20 | **$79,042** | –$4,941 (–$23,993 to +$17,160) |
+
+The guardrail costs nothing in true profit here: $79,042 against $77,515, with 725 fewer offers. That is because the gap it removes was noise, not signal. Two caveats:
+
+- **It levels down.** Only 13.9% of 18–29s clear break-even, so parity is reached by contacting fewer customers 65+, not more young ones. A rule like "must reach X% of every band" would have to pay for unprofitable offers, and the cost shows up directly in the allocation.
+- **The pilot can't tell the policies apart.** Estimated from observed outcomes, all three are within about $5k of each other, with paired intervals about ±$20k. The defensible claim is "no measurable cost", not "the guardrail made money". A guardrail on a feature that really drives the effect (contract status, for example) would cost real profit, and this setup will show how much.
+
+Change the cap with `--max-age-gap`; results are in `report.json` → `guardrailed_targeting`.
+
 ## Run it
 
 ```bash
@@ -65,4 +84,4 @@ Uplift models need a randomised (or well-controlled) holdout, so the first step 
 
 ## Tech
 
-Python · scikit-learn (HistGradientBoosting) · meta-learners (T/X) · Qini/AUUC · matplotlib · pytest · GitHub Actions
+Python · scikit-learn (HistGradientBoosting) · meta-learners (T/X) · Qini/AUUC · constrained allocation · matplotlib · pytest · GitHub Actions
