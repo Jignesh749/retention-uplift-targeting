@@ -9,10 +9,17 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 
 from .data import generate
-from .models import (auuc, campaign_profit, churn_risk_model, estimated_campaign_profit, qini, t_learner,
-                     x_learner)
+from .models import (auuc, campaign_profit, churn_risk_model, estimated_campaign_profit, guardrailed_selection,
+                     max_rate_gap, qini, t_learner, x_learner)
+
+AGE_BANDS = ([0, 30, 65, 200], ["18-29", "30-64", "65+"])
+
+
+def age_band(df):
+    return np.asarray(pd.cut(df.age, AGE_BANDS[0], right=False, labels=AGE_BANDS[1]).astype(str))
 
 
 def main(argv=None):
@@ -22,6 +29,8 @@ def main(argv=None):
     ap.add_argument("--clv", type=float, default=600.0, help="value of retaining a customer, CAD")
     ap.add_argument("--offer-cost", type=float, default=40.0, help="cost of the offer per contacted customer, CAD")
     ap.add_argument("--n-boot", type=int, default=1000, help="bootstrap resamples for profit intervals")
+    ap.add_argument("--max-age-gap", type=float, default=0.02,
+                    help="exposure guardrail: max difference in contact rate between age bands")
     ap.add_argument("--out", default="reports")
     a = ap.parse_args(argv)
 
@@ -56,11 +65,34 @@ def main(argv=None):
     report["x_learner_break_even_rule"] = {
         "contacted": int(pick.sum()), "customers_saved": round(float(test.true_uplift[pick].sum()), 1),
         "net_profit": round(float(test.true_uplift[pick].sum() * a.clv - pick.sum() * a.offer_cost), 0)}
+    # Guardrailed targeting: same X-learner scores, constrained allocation.
+    k = int(a.budget * len(test))
+    bands = age_band(test)
+    top_k = np.zeros(len(test), bool)
+    top_k[np.argsort(-s_x, kind="stable")[:k]] = True
+    policies = {"x_learner_top_k": top_k,
+                "x_learner_budget_break_even": guardrailed_selection(s_x, k, a.clv, a.offer_cost),
+                "x_learner_budget_break_even_age_parity": guardrailed_selection(
+                    s_x, k, a.clv, a.offer_cost, groups=bands, max_rate_gap=a.max_age_gap)}
+    rates = lambda m: {b: round(float(m[bands == b].mean()), 3) for b in AGE_BANDS[1]}
+    guard = {}
+    for name, m in policies.items():
+        saved = float(test.true_uplift[m].sum())
+        guard[name] = {"contacted": int(m.sum()), "customers_saved": round(saved, 1),
+                       "sleeping_dogs_contacted": int((test.true_uplift[m] < -0.01).sum()),
+                       "net_profit": round(saved * a.clv - m.sum() * a.offer_cost, 0),
+                       "contact_rate_by_age_band": rates(m), "max_age_band_gap": round(max_rate_gap(m, bands), 3)}
+    guard_obs = estimated_campaign_profit(test, {}, a.budget, a.clv, a.offer_cost, n_boot=a.n_boot,
+                                          baseline="x_learner_top_k", selections=policies)
+    for name in policies:
+        guard[name]["estimated_from_observed_outcomes"] = guard_obs[name]
+    guard["true_uplift_by_age_band"] = {b: round(float(test.true_uplift[bands == b].mean()), 4) for b in AGE_BANDS[1]}
     ate = test.loc[test.treated == 0, "churned"].mean() - test.loc[test.treated == 1, "churned"].mean()
     summary = {"test_customers": len(test), "average_effect_of_offer_pp": round(100 * ate, 2),
                "share_sleeping_dogs": round(float((test.true_uplift < -0.01).mean()), 3),
                "budget_share": a.budget, "results": report,
-               "estimated_from_observed_outcomes": observed}
+               "estimated_from_observed_outcomes": observed,
+               "guardrailed_targeting": guard}
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for name, c in plt_data.items():
